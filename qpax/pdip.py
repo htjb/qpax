@@ -12,16 +12,21 @@ def qr_solve(qr, rhs):
     return jsp.linalg.solve_triangular(qr[1], qr[0].T @ rhs)
 
 
+def chol_solve(L, rhs):
+    """Solve a linear system using the Cholesky factorization (lower triangular L)."""
+    return jsp.linalg.cho_solve((L, True), rhs)
+
+
 def initialize(Q, q, A, b, G, h):
     """Initialize primal and dual variables from CVXGEN/CVXOPT."""
     H = Q + G.T @ G
-    L_H = jnp.linalg.qr(H)
-    F = A @ qr_solve(L_H, A.T)
-    L_F = jnp.linalg.qr(F)
+    L_H = jnp.linalg.cholesky(H)
+    F = A @ chol_solve(L_H, A.T)
+    L_F = jnp.linalg.cholesky(F)
 
     r1 = -q + G.T @ h
-    y = qr_solve(L_F, A @ qr_solve(L_H, r1) - b)
-    x = qr_solve(L_H, r1 - A.T @ y)
+    y = chol_solve(L_F, A @ chol_solve(L_H, r1) - b)
+    x = chol_solve(L_H, r1 - A.T @ y)
     z = G @ x - h
 
     alpha_p = -jnp.min(-z)
@@ -38,10 +43,10 @@ def initialize(Q, q, A, b, G, h):
 def factorize_kkt(Q, G, A, s, z):
     """Factorize the KKT system."""
     P_inv_vec = z / s
-    H = Q + G.T @ (G.T * P_inv_vec).T
-    L_H = jnp.linalg.qr(H)
-    F = A @ qr_solve(L_H, A.T)
-    L_F = jnp.linalg.qr(F)
+    H = Q + G.T @ (G * P_inv_vec[:, None])
+    L_H = jnp.linalg.cholesky(H)
+    F = A @ chol_solve(L_H, A.T)
+    L_F = jnp.linalg.cholesky(F)
 
     return P_inv_vec, L_H, L_F
 
@@ -55,8 +60,8 @@ def solve_kkt_rhs(Q, G, A, s, z, P_inv_vec, L_H, L_F, v1, v2, v3, v4):
     r2 = v3 - v2 / z
     p1 = v1 + G.T @ (P_inv_vec * r2)
 
-    dy = qr_solve(L_F, A @ qr_solve(L_H, p1) - v4)
-    dx = qr_solve(L_H, p1 - A.T @ dy)
+    dy = chol_solve(L_F, A @ chol_solve(L_H, p1) - v4)
+    dx = chol_solve(L_H, p1 - A.T @ dy)
     ds = v3 - G @ dx
     dz = (v2 - z * ds) / s
 
@@ -65,12 +70,8 @@ def solve_kkt_rhs(Q, G, A, s, z, P_inv_vec, L_H, L_F, v1, v2, v3, v4):
 
 def ort_linesearch(x, dx):
     """maximum alpha <= 1 st x + alpha * dx >= 0"""
-
-    def body(_x, _dx):
-        return jnp.where(_dx < 0, -_x / _dx, jnp.inf)
-
-    batch = jax.vmap(body, in_axes=(0, 0))
-    return jnp.min(jnp.array([1.0, jnp.min(batch(x, dx))]))
+    ratios = jnp.where(dx < 0, -x / dx, jnp.inf)
+    return jnp.minimum(1.0, jnp.min(ratios))
 
 
 def centering_params(s, z, ds_a, dz_a):
@@ -173,7 +174,7 @@ def remove_inf_constraints(G, h):
     h2 = jnp.where(h_mask_is_inf, 0, h)
 
     # remove the rows of G corresponding to inf h values
-    G2 = jnp.diag(1 * ~h_mask_is_inf) @ G
+    G2 = G * (~h_mask_is_inf)[:, None]
 
     return G2, h2, h_mask_is_inf
 
